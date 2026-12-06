@@ -215,6 +215,11 @@ internal sealed class Run(Options options, string workDir, Journal journal)
 
             string Describe(IEnumerable<ModFolder> list) =>
                 list.Any() ? string.Join(", ", list.Select(m => $"{m.Name} {m.Version}".Trim())) : "none";
+            // Where each mod came from, so a run against a floating pin can be repeated with the same build.
+            string Source(ModFolder m) =>
+                explicitMods.Any(e => FsLinks.SamePath(e.Path, m.Path)) ? "--mod folder"
+                : Downloads.Describe(m) ?? (bundle != null && m.Path.StartsWith(bundle.Dir) ? "bundled" : "installed");
+            var loaded = mods.Concat([rimApi, debugActions]).Concat(harmony == null ? [] : [harmony]);
             report = new Report
             {
                 Name = manifest.Name,
@@ -232,6 +237,7 @@ internal sealed class Run(Options options, string workDir, Journal journal)
                     ["mods"] = Describe(mods.Where(m => manifest.Find(m.PackageId) is not { Self: true })),
                     ["harmony"] = ModFolder.Read(Path.Combine(game.ModsDir, harmonyFolder))?.Version ?? harmonyFolder,
                     ["rimapi"] = rimApi.Version,
+                    ["sources"] = string.Join("; ", loaded.Select(m => $"{m.PackageId}: {Source(m)}")),
                     ["runner"] = Program.Version,
                     // The test mod's LongEventDisplayPatch; players' games still wait for the loading window.
                     ["long_events"] = "run without waiting for the loading window",

@@ -1,16 +1,23 @@
 using System.IO.Compression;
 using System.Reflection;
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace LiveTests.Runner;
 
 /// <summary>
 /// A mod the runner can load without the tester installing it: built by the repo under test (<paramref name="Self"/>,
-/// embedded by its bundle), or pinned to a download checked against its SHA-256.
+/// embedded by its bundle), pinned to a download checked against its SHA-256, or floating: the asset of a GitHub
+/// release whose name matches <paramref name="Asset"/>, checked against the SHA-256 GitHub reports for it.
 /// </summary>
 /// <param name="Embed">The bundle carries it; otherwise it is downloaded on first run (RIMAPI is GPL-3.0).</param>
-internal sealed record PinnedMod(string PackageId, string Name, string? Version, string? Url, string? Sha256, bool Embed, bool Self);
+/// <param name="Release">owner/repo@tag, such as a rolling integration release.</param>
+/// <param name="Asset">The asset's name, with * and ? as wildcards.</param>
+internal sealed record PinnedMod(string PackageId, string Name, string? Version, string? Url, string? Sha256, bool Embed, bool Self,
+    string? Release = null, string? Asset = null);
 
 /// <summary>
 /// The dependency manifest: the repo's livetests.json, which names the repo, where its issues go, and the mods it
@@ -45,9 +52,11 @@ internal sealed class Manifest(string name, string? issues, IReadOnlyList<Pinned
         var self = (string?)n["source"] == "self";
         var id = ((string)n["packageId"]!).ToLowerInvariant();
         var mod = new PinnedMod(id, (string?)n["name"] ?? id, (string?)n["version"],
-            (string?)n["url"], (string?)n["sha256"], self || ((bool?)n["embed"] ?? false), self);
-        if (!self && (mod.Url == null || mod.Sha256 == null))
-            throw new InvalidDataException($"{mod.PackageId} needs a url and a sha256, or \"source\": \"self\".");
+            (string?)n["url"], (string?)n["sha256"], self || ((bool?)n["embed"] ?? false), self,
+            (string?)n["release"], (string?)n["asset"]);
+        if (!self && (mod.Url == null || mod.Sha256 == null) && (mod.Release == null || mod.Asset == null))
+            throw new InvalidDataException(
+                $"{mod.PackageId} needs a url and a sha256, a release and an asset, or \"source\": \"self\".");
         return mod;
     }
 
@@ -62,10 +71,15 @@ internal sealed class Manifest(string name, string? issues, IReadOnlyList<Pinned
 
 internal static class Downloads
 {
+    /// <summary>Written into a downloaded mod's folder, so the bundle and the report say where it came from.</summary>
+    public const string SourceFile = "livetests-source.json";
+
     /// <summary>A cached download of a pinned mod, fetched and checked on first use.</summary>
     public static async Task<ModFolder> EnsureAsync(PinnedMod mod, string cacheDir, HttpClient http, CancellationToken ct)
     {
-        var dir = Path.Combine(cacheDir, $"{mod.PackageId}-{mod.Version ?? mod.Sha256![..12]}");
+        if (mod.Release != null) mod = await ResolveReleaseAsync(mod, http, ct);
+        // Keyed by hash, so a new pin or a new build of a floating one never reuses an old download.
+        var dir = Path.Combine(cacheDir, $"{mod.PackageId}-{mod.Sha256![..12]}");
         var cached = FindMod(dir, mod.PackageId);
         if (cached != null) return cached;
 
@@ -90,9 +104,80 @@ internal static class Downloads
         if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true);
         using (var archive = new ZipArchive(new MemoryStream(bytes)))
             archive.ExtractToDirectory(temp);
+        var extracted = FindMod(temp, mod.PackageId) ?? throw new SetupException($"{mod.Url} does not contain {mod.PackageId}.");
+        File.WriteAllText(Path.Combine(extracted.Path, SourceFile), new JsonObject
+        {
+            ["url"] = mod.Url, ["sha256"] = mod.Sha256, ["release"] = mod.Release, ["asset"] = mod.Asset == null ? null : mod.Version,
+        }.ToJsonString());
         if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         Directory.Move(temp, dir);
-        return FindMod(dir, mod.PackageId) ?? throw new SetupException($"{mod.Url} does not contain {mod.PackageId}.");
+        return FindMod(dir, mod.PackageId)!;
+    }
+
+    /// <summary>Where a mod folder was downloaded from, if it was: the asset or URL and the start of its SHA-256.</summary>
+    public static string? Describe(ModFolder mod)
+    {
+        var path = Path.Combine(mod.Path, SourceFile);
+        if (!File.Exists(path)) return null;
+        var source = JsonNode.Parse(File.ReadAllText(path))!;
+        var what = (string?)source["asset"] is { } asset ? $"{source["release"]} {asset}" : (string?)source["url"];
+        return $"{what} (sha256 {((string?)source["sha256"])?[..12]})";
+    }
+
+    /// <summary>
+    /// The pin with the URL and SHA-256 of the release asset matching its pattern. GitHub reports each asset's digest, so
+    /// the download is still checked. GITHUB_TOKEN or GH_TOKEN, when set, lifts the API's limit of 60 requests an hour.
+    /// </summary>
+    public static async Task<PinnedMod> ResolveReleaseAsync(PinnedMod mod, HttpClient http, CancellationToken ct)
+    {
+        var at = mod.Release!.LastIndexOf('@');
+        if (at <= 0) throw new SetupException($"{mod.PackageId}: release must be owner/repo@tag, not {mod.Release}.");
+        var url = $"https://api.github.com/repos/{mod.Release[..at]}/releases/tags/{Uri.EscapeDataString(mod.Release[(at + 1)..])}";
+        var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? Environment.GetEnvironmentVariable("GH_TOKEN");
+        for (var attempt = 1; ; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            if (!string.IsNullOrEmpty(token)) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            HttpResponseMessage response;
+            try
+            {
+                response = await http.SendAsync(request, ct);
+            }
+            catch (HttpRequestException e)
+            {
+                throw new SetupException($"Could not look up release {mod.Release}: {e.Message}. Check your internet connection.");
+            }
+            using (response)
+            {
+                // A rolling release is deleted and published again on every build, so it is missing for a moment.
+                if (response.StatusCode == HttpStatusCode.NotFound && attempt < 4)
+                {
+                    Console.Error.WriteLine($"Release {mod.Release} not found; retrying in 15 s...");
+                    await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                    continue;
+                }
+                if (!response.IsSuccessStatusCode)
+                    throw new SetupException($"Could not look up release {mod.Release}: HTTP {(int)response.StatusCode}.");
+                return PickAsset(mod, await response.Content.ReadAsStringAsync(ct));
+            }
+        }
+    }
+
+    /// <summary>The one asset of a release (GitHub's JSON) whose name matches the pin's pattern.</summary>
+    public static PinnedMod PickAsset(PinnedMod mod, string releaseJson)
+    {
+        var pattern = new Regex("^" + Regex.Escape(mod.Asset!).Replace(@"\*", ".*").Replace(@"\?", ".") + "$");
+        var matches = JsonNode.Parse(releaseJson)!["assets"]!.AsArray()
+            .Where(a => pattern.IsMatch((string)a!["name"]!)).ToList();
+        if (matches.Count != 1)
+            throw new SetupException($"Release {mod.Release} has {matches.Count} assets named {mod.Asset}; the pin needs exactly one.");
+        var asset = matches[0]!;
+        var name = (string)asset["name"]!;
+        var digest = (string?)asset["digest"];
+        if (digest == null || !digest.StartsWith("sha256:"))
+            throw new SetupException($"GitHub reports no SHA-256 for {name} in {mod.Release}; refusing to use it.");
+        return mod with { Url = (string)asset["browser_download_url"]!, Sha256 = digest["sha256:".Length..], Version = name };
     }
 
     // Release zips differ: some have the mod at the root, some in one subfolder.
@@ -140,7 +225,7 @@ internal sealed class Bundle(string dir)
 
     /// <summary>
     /// Writes the bundle a published runner embeds: the repo's own mods (from --mod), the test mod, the pinned mods
-    /// marked embed, and the third-party notices.
+    /// marked embed (or the --mod folder given for one), and the third-party notices.
     /// </summary>
     public static async Task WriteAsync(string zipPath, Manifest manifest, IReadOnlyList<ModFolder> mods, ModFolder testMod,
         string cacheDir, HttpClient http, CancellationToken ct)
@@ -148,10 +233,11 @@ internal sealed class Bundle(string dir)
         var entries = new List<(string PackageId, ModFolder Folder)> { (Manifest.TestModId, testMod) };
         foreach (var pin in manifest.Mods.Where(m => m.Embed))
         {
-            var folder = pin.Self
-                ? mods.FirstOrDefault(m => m.PackageId == pin.PackageId)
-                  ?? throw new SetupException($"{pin.Name} is this repo's own mod; pass its packaged folder with --mod.")
-                : await Downloads.EnsureAsync(pin, cacheDir, http, ct);
+            // A --mod folder replaces any entry, such as a Multiplayer you patched locally.
+            var folder = mods.FirstOrDefault(m => m.PackageId == pin.PackageId)
+                ?? (pin.Self
+                    ? throw new SetupException($"{pin.Name} is this repo's own mod; pass its packaged folder with --mod.")
+                    : await Downloads.EnsureAsync(pin, cacheDir, http, ct));
             entries.Add((pin.PackageId, folder));
         }
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(zipPath))!);
@@ -167,7 +253,8 @@ internal sealed class Bundle(string dir)
         await using (var writer = new StreamWriter(notices.Open()))
             await writer.WriteAsync(string.Join("\n", new[] { "THIRD-PARTY-NOTICES.txt", "casepack-THIRD-PARTY-NOTICES.txt" }
                 .Select(Manifest.Resource).OfType<string>()));
-        Console.WriteLine($"Bundled {string.Join(", ", entries.Select(e => e.PackageId))} into {zipPath}");
+        foreach (var (packageId, folder) in entries)
+            Console.WriteLine($"Bundled {packageId}: {Downloads.Describe(folder) ?? folder.Path}");
     }
 }
 

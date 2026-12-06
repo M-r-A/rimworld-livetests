@@ -101,8 +101,32 @@ public class SuiteTests
     }
 
     [Test]
+    public void AFloatingPinTakesTheMatchingAssetAndItsDigest()
+    {
+        var manifest = Manifest.Parse("[]", """
+            {"mods": [{"packageId": "rwmt.Multiplayer", "release": "owner/repo@integration-latest", "asset": "Mod-*.zip"}]}
+            """);
+        var pin = manifest.Find("rwmt.multiplayer")!;
+        const string release = """
+            {"assets": [
+              {"name": "Server-1.zip", "browser_download_url": "https://example.invalid/Server-1.zip", "digest": "sha256:aa"},
+              {"name": "Mod-1+abc.zip", "browser_download_url": "https://example.invalid/Mod-1%2Babc.zip", "digest": "sha256:bb"}]}
+            """;
+        var resolved = Downloads.PickAsset(pin, release);
+        Assert.That((resolved.Url, resolved.Sha256, resolved.Version),
+            Is.EqualTo(("https://example.invalid/Mod-1%2Babc.zip", "bb", "Mod-1+abc.zip")));
+        Assert.Throws<SetupException>(() => Downloads.PickAsset(pin with { Asset = "*.zip" }, release), "two assets match");
+        Assert.Throws<SetupException>(() => Downloads.PickAsset(pin,
+            """{"assets": [{"name": "Mod-2.zip", "browser_download_url": "https://example.invalid/Mod-2.zip"}]}"""), "no digest");
+    }
+
+    [Test]
     public void APinNeedsItsDownloadAndHash() =>
         Assert.Throws<InvalidDataException>(() => Manifest.Parse("""[{"packageId": "x", "url": "https://example.invalid"}]""", null));
+
+    [Test]
+    public void AFloatingPinNeedsItsAssetPattern() =>
+        Assert.Throws<InvalidDataException>(() => Manifest.Parse("""[{"packageId": "x", "release": "o/r@t"}]""", null));
 
     [Test]
     public void TheEmbeddedManifestPinsTheHarnessMods()

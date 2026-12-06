@@ -47,9 +47,11 @@ Copy `wrapper/livetests-wrapper.targets` into a folder of your repo, and add nex
   ```
 
 - `livetests.json`, the dependency manifest: the repo's name, where testers report, and its mods. `"source": "self"`
-  is a mod this repo builds; the bundle embeds it. Any other mod is pinned to a download and its SHA-256: `"embed":
-  true` puts it into the bundle, otherwise the runner downloads it on first run. A repo may re-pin a mod of
-  `pins.json`.
+  is a mod this repo builds; the bundle embeds it. Any other mod is pinned, either to a download and its SHA-256
+  (`url`, `sha256`) or, floating like Gradle's `1.+`, to the asset of a GitHub release whose name matches a pattern
+  (`release`, `asset`). A floating pin is resolved when the bundle is built and checked against the SHA-256 GitHub
+  reports for the asset; the report records which asset a run used. `"embed": true` puts a pinned mod into the bundle,
+  otherwise the runner downloads it on first run. A repo may re-pin a mod of `pins.json`.
 
   ```json
   {
@@ -58,7 +60,9 @@ Copy `wrapper/livetests-wrapper.targets` into a folder of your repo, and add nex
     "mods": [
       { "packageId": "me.mymod", "name": "My Mod", "source": "self" },
       { "packageId": "other.library", "name": "Library", "version": "1.2", "embed": true,
-        "url": "https://github.com/other/library/releases/download/v1.2/Library.zip", "sha256": "…" }
+        "url": "https://github.com/other/library/releases/download/v1.2/Library.zip", "sha256": "…" },
+      { "packageId": "other.framework", "name": "Framework", "embed": true,
+        "release": "other/framework@latest-build", "asset": "Framework-*.zip" }
     ]
   }
   ```
@@ -86,7 +90,7 @@ A mod a suite needs that the manifest does not pin is taken from the tester's Mo
 
 ```sh
 # the downloads testers run, with your packaged mod inside
-dotnet msbuild <folder>/livetests.proj -t:Bundle -p:LiveTestsSelfMods=<packaged mod folder> \
+dotnet msbuild <folder>/livetests.proj -t:Bundle -p:LiveTestsMods=<packaged mod folder> \
   -p:LiveTestsStamp=<version> -p:LiveTestsOutput=<folder>
 
 # a framework-dependent runner and the test mod, to run against what you just built
@@ -95,8 +99,16 @@ dotnet <artifacts>/runner/<executable>.dll --mod <your mod> --test-mod <artifact
 ```
 
 The first build fetches the pinned harness into `~/.cache/rimworld-livetests/harness/<commit>`
-(`%LOCALAPPDATA%\rimworld-livetests\harness` on Windows), which needs `git`. To work on the harness and a case pack
-together, set `LiveTestsHarnessSource` to a harness checkout, as a property or an environment variable.
+(`%LOCALAPPDATA%\rimworld-livetests\harness` on Windows), which needs `git`. A floating pin's lookup is limited to 60
+an hour without `GITHUB_TOKEN` or `GH_TOKEN`.
+
+Local copies replace pins at every stage:
+
+- the harness: `LiveTestsHarnessSource` (a property or an environment variable) builds against a harness checkout;
+- a mod, when building: `-p:LiveTestsMods=<folder>` replaces the manifest's entry for that mod, so the test mod
+  compiles against it and the bundle embeds it, such as a Multiplayer you patched locally. Several folders are
+  separated by `;`, which the command line needs quoted: `'-p:LiveTestsMods="<folder>;<folder>"'`;
+- a mod, when running: `--mod <folder>`.
 
 To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and copy the wrapper again if it changed.
 

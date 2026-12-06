@@ -8,7 +8,8 @@
     fetch, and print where the harness is).
 
     Set LiveTestsHarnessSource (a property or an environment variable) to a harness checkout to build against it
-    instead of the pin, the way Gradle's includeBuild does.
+    instead of the pin, the way Gradle's includeBuild does. LiveTestsMods gives mod folders, separated by ;, that
+    replace the manifest's entries: the repo's own packaged mods for Bundle, or a local build of a pinned mod.
   -->
   <PropertyGroup>
     <LiveTestsHome Condition="'$(LiveTestsHome)' == '' and '$(OS)' == 'Windows_NT'">$(LOCALAPPDATA)\rimworld-livetests\harness</LiveTestsHome>
@@ -58,10 +59,10 @@
 
   <Target Name="CallHarness" DependsOnTargets="Harness">
     <ItemGroup>
-      <LiveTestsSelfModFolder Include="$(LiveTestsSelfMods)" />
+      <LiveTestsModFolder Include="$(LiveTestsMods)" />
     </ItemGroup>
     <PropertyGroup>
-      <SelfModsFullPaths>@(LiveTestsSelfModFolder->'%(FullPath)', ',')</SelfModsFullPaths>
+      <ModsFullPaths>@(LiveTestsModFolder->'%(FullPath)', ',')</ModsFullPaths>
       <OutputFullPath Condition="'$(LiveTestsOutput)' != ''">$([System.IO.Path]::GetFullPath('$(LiveTestsOutput)'))</OutputFullPath>
     </PropertyGroup>
     <MSBuild Projects="$(HarnessRoot)build/LiveTests.proj" Targets="$(HarnessTarget)" Properties="
@@ -70,7 +71,7 @@
              LiveTestsArtifacts=$([System.IO.Path]::GetFullPath('$(LiveTestsArtifacts)'));
              LiveTestsModules=$(LiveTestsModules.Replace(';', ','));
              LiveTestsExecutable=$(LiveTestsExecutable);
-             LiveTestsSelfMods=$(SelfModsFullPaths);
+             LiveTestsMods=$(ModsFullPaths);
              LiveTestsStamp=$(LiveTestsStamp);
              LiveTestsOutput=$(OutputFullPath);
              LiveTestsDownloadName=$(LiveTestsDownloadName);

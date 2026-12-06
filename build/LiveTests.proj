@@ -9,12 +9,13 @@
       LiveTestsModules       modules to compile in, such as multiplayer, separated by ,
       LiveTestsExecutable    the runner's name, such as multiplayer-livetests
       LiveTestsArtifacts     where builds and the bundle go
-      LiveTestsSelfMods      the packaged folders of the repo's own mods, separated by , (required by Bundle)
+      LiveTestsMods          mod folders that replace the manifest's entries, separated by ,: the repo's own mods
+                             (packaged, required by Bundle), or a local build of a pinned mod
       LiveTestsStamp         for Bundle: version stamp in the download names
       LiveTestsOutput        for Bundle: where the downloads go
       LiveTestsDownloadName  for Bundle: download name prefix, such as Multiplayer-livetests
       MultiplayerAssemblies  with the multiplayer module: the folder with Multiplayer.dll. Default: 1.7/AssembliesCustom
-                             of rwmt.multiplayer from LiveTestsSelfMods, or of its pinned download
+                             of rwmt.multiplayer from LiveTestsMods, or of its pinned download
   -->
   <PropertyGroup>
     <HarnessRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</HarnessRoot>
@@ -31,11 +32,11 @@
     <!-- Builds go under the repo's artifacts, so two repos sharing a harness checkout never share obj/. -->
     <CommonArgs>--configuration Release --artifacts-path "$(Artifacts)build" -p:LiveTestsCasePack="$(LiveTestsCasePack)" -p:LiveTestsModules="$(LiveTestsModules)"</CommonArgs>
     <RunnerArgs>$(CommonArgs) -p:LiveTestsManifest="$(LiveTestsManifest)" -p:LiveTestsExecutable="$(LiveTestsExecutable)"</RunnerArgs>
-    <SelfModArgs>@(SelfMod->'--mod "%(FullPath)"', ' ')</SelfModArgs>
+    <ModArgs>@(LocalMod->'--mod "%(FullPath)"', ' ')</ModArgs>
   </PropertyGroup>
 
   <ItemGroup>
-    <SelfMod Include="$(LiveTestsSelfMods.Replace(',', ';'))" />
+    <LocalMod Include="$(LiveTestsMods.Replace(',', ';'))" />
   </ItemGroup>
 
   <Target Name="CheckInputs">
@@ -51,12 +52,14 @@
   <Target Name="ResolveMultiplayer" DependsOnTargets="BuildRunner" Condition="$(UsesMultiplayer) and '$(MultiplayerAssemblies)' == ''">
     <MakeDir Directories="$(WorkDir)" />
     <!-- fetch prints only the folder on stdout. -->
-    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; fetch rwmt.multiplayer $(SelfModArgs) --work-dir &quot;$(WorkDir)&quot; &gt; &quot;$(WorkDir)/multiplayer-folder.txt&quot;" />
+    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; fetch rwmt.multiplayer $(ModArgs) --work-dir &quot;$(WorkDir)&quot; &gt; &quot;$(WorkDir)/multiplayer-folder.txt&quot;" />
     <ReadLinesFromFile File="$(WorkDir)/multiplayer-folder.txt">
       <Output TaskParameter="Lines" PropertyName="MultiplayerDir" />
     </ReadLinesFromFile>
     <PropertyGroup>
       <MultiplayerAssemblies>$(MultiplayerDir)/1.7/AssembliesCustom</MultiplayerAssemblies>
+      <!-- The bundle embeds the Multiplayer the test mod was built against, even if a floating pin moved since. -->
+      <ModArgs>$(ModArgs) --mod "$(MultiplayerDir)"</ModArgs>
     </PropertyGroup>
     <Message Importance="high" Text="Test mod builds against $(MultiplayerAssemblies)" />
   </Target>
@@ -78,9 +81,9 @@
     executables, so all three can be published from Linux.
   -->
   <Target Name="Bundle" DependsOnTargets="Build">
-    <Error Condition="'$(LiveTestsSelfMods)' == '' or '$(LiveTestsStamp)' == '' or '$(LiveTestsOutput)' == '' or '$(LiveTestsDownloadName)' == ''"
-           Text="Bundle needs LiveTestsSelfMods, LiveTestsStamp, LiveTestsOutput and LiveTestsDownloadName." />
-    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; bundle --out &quot;$(BundleZip)&quot; --test-mod &quot;$(TestModDir)&quot; $(SelfModArgs) --work-dir &quot;$(WorkDir)&quot;" />
+    <Error Condition="'$(LiveTestsMods)' == '' or '$(LiveTestsStamp)' == '' or '$(LiveTestsOutput)' == '' or '$(LiveTestsDownloadName)' == ''"
+           Text="Bundle needs LiveTestsMods (the packaged folders of the repo's own mods), LiveTestsStamp, LiveTestsOutput and LiveTestsDownloadName." />
+    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; bundle --out &quot;$(BundleZip)&quot; --test-mod &quot;$(TestModDir)&quot; $(ModArgs) --work-dir &quot;$(WorkDir)&quot;" />
     <ItemGroup>
       <Rid Include="win-x64;osx-arm64;osx-x64" />
     </ItemGroup>

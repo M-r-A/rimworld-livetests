@@ -225,7 +225,7 @@ internal sealed class Bundle(string dir)
 
     /// <summary>
     /// Writes the bundle a published runner embeds: the repo's own mods (from --mod), the test mod, the pinned mods
-    /// marked embed (or the --mod folder given for one), and the third-party notices.
+    /// marked embed (or the --mod folder given for one), the harness's license and notice, and the third-party notices.
     /// </summary>
     public static async Task WriteAsync(string zipPath, Manifest manifest, IReadOnlyList<ModFolder> mods, ModFolder testMod,
         string cacheDir, HttpClient http, CancellationToken ct)
@@ -248,6 +248,12 @@ internal sealed class Bundle(string dir)
             var root = FsLinks.Resolve(folder.Path);
             foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
                 zip.CreateEntryFromFile(file, $"mods/{packageId}/{Path.GetRelativePath(root, file).Replace('\\', '/')}");
+        }
+        // The runner is the harness, redistributed: Apache-2.0 asks for its license and notice to travel with it.
+        foreach (var name in new[] { "LICENSE", "NOTICE" })
+        {
+            await using var harness = new StreamWriter(zip.CreateEntry("rimworld-livetests-" + name + ".txt").Open());
+            await harness.WriteAsync(Manifest.Resource(name));
         }
         var notices = zip.CreateEntry("THIRD-PARTY-NOTICES.txt");
         await using (var writer = new StreamWriter(notices.Open()))

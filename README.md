@@ -139,4 +139,9 @@ as a GUI case with its game window covered).
 dotnet test src/Runner.Tests
 ```
 
-RIMAPI is GPL-3.0, so it is never embedded: the runner downloads the pinned release on first run.
+## License
+
+[Apache License 2.0](LICENSE). Redistributions keep the [NOTICE](NOTICE): the wrapper a repo copies carries the
+license header, and every runner built with the harness carries the license and the notice in its bundle. The mods
+under test keep their own licenses; RIMAPI is GPL-3.0, so it is never embedded and the runner downloads the pinned
+release on first run.

@@ -35,6 +35,34 @@ jobs:
     - name: Test the runner
       run: dotnet test src/Runner.Tests/Runner.Tests.csproj --configuration Release
 
-    # The test mod needs a game build to reference, so only the parts without Multiplayer are compiled here.
+    # Without modules: the multiplayer module needs a Multiplayer build, which the job below downloads.
     - name: Build the test mod without modules
       run: dotnet build src/TestMod/TestMod.csproj --configuration Release
+
+  multiplayer-module:
+    name: Test mod with the multiplayer module
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up .NET
+      uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      with:
+        global-json-file: global.json
+
+    # The module reflects into Multiplayer's internals, so it builds against a real Multiplayer build.
+    - name: Download the Multiplayer integration build
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release download integration-latest -R RimWorld-mods-patches/Multiplayer -p 'Multiplayer-mod-*.zip' -D mp
+        unzip -q mp/*.zip -d mp
+
+    - name: Build the test mod with the multiplayer module
+      run: >-
+        dotnet build src/TestMod/TestMod.csproj --configuration Release -p:LiveTestsModules=multiplayer
+        "-p:MultiplayerAssemblies=$PWD/mp/Multiplayer/1.7/AssembliesCustom"

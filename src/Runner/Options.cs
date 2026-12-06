@@ -25,7 +25,7 @@ internal sealed class Options
           --test-mod <dir>       test mod folder (default: the one built into this program)
           --work-dir <dir>       where downloads, state and results go (default: a per-user folder)
           --keep-open            leave the games running afterwards; run `{exe} cleanup` when done
-          --no-open              do not open the results folder at the end
+          --no-open              do not open the results folder at the end (never opened when output is redirected)
           --verbose              show stack traces for unexpected errors
 
         Build commands:

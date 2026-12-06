@@ -302,7 +302,9 @@ internal sealed class Run(Options options, string workDir, Journal journal)
             Console.WriteLine($"Send this run: open the link below, then drag {zip} into the issue.");
             Console.WriteLine(issueUrl);
         }
-        if (!options.NoOpen)
+        // Only for a person at a console: a run whose output a script or agent captures opens nothing, since the
+        // window it opens may belong to a sandbox that cannot see the results folder ("Location is not available").
+        if (!options.NoOpen && !Console.IsOutputRedirected)
         {
             Open(runDir);
             if (issueUrl != null) Open(issueUrl);

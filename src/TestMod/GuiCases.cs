@@ -179,9 +179,17 @@ public static partial class Actions
         _ when typeof(Def).IsAssignableFrom(type) => GenDefDatabase.GetDef(type, value.GetString()),
         // An enum, or a nullable one, by member name, such as "Excellent" for a QualityCategory?.
         JsonValueKind.String when (Nullable.GetUnderlyingType(type) ?? type).IsEnum =>
-            Enum.Parse(Nullable.GetUnderlyingType(type) ?? type, value.GetString()),
+            EnumMember(Nullable.GetUnderlyingType(type) ?? type, value.GetString()),
         _ => value.GetString(),
     };
+
+    // A declared member only: Enum.Parse would also take a number that names no member.
+    private static object EnumMember(Type type, string name)
+    {
+        Require(Enum.TryParse(type, name, out var member) && Enum.IsDefined(type, member),
+            $"{type.Name} has no member {name}; it has: {string.Join(", ", Enum.GetNames(type))}");
+        return member;
+    }
 
     private static string Show(object value) => value is Def def ? def.defName : value?.ToString();
 

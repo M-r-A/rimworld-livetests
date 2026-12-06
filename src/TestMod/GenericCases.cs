@@ -52,13 +52,14 @@ public static partial class Actions
         return ById(id);
     }
 
-    // Spawned things, and things a spawned pawn carries or wears.
+    // Spawned things, and things a spawned pawn carries, wears or holds.
     private static Thing ById(int id)
     {
         var maps = Find.Maps;
         return maps.SelectMany(m => m.listerThings.AllThings).FirstOrDefault(t => t.thingIDNumber == id)
             ?? maps.SelectMany(m => m.mapPawns.AllPawnsSpawned).SelectMany(p =>
-                    (p.apparel?.WornApparel ?? Enumerable.Empty<Thing>()).Concat(p.inventory?.innerContainer ?? Enumerable.Empty<Thing>()))
+                    (p.apparel?.WornApparel ?? Enumerable.Empty<Thing>()).Concat(p.inventory?.innerContainer ?? Enumerable.Empty<Thing>())
+                        .Concat(p.equipment?.AllEquipmentListForReading ?? Enumerable.Empty<Thing>()))
                 .FirstOrDefault(t => t.thingIDNumber == id);
     }
 
@@ -184,13 +185,25 @@ public static partial class Actions
 
     /// <summary>
     /// Names an existing thing on every peer: "pick" is colonist (one wearing apparel), fighter (one capable of
-    /// violence) or apparel (worn by "of").
+    /// violence), armed (one holding a weapon; when nobody holds one, the first fighter is handed a revolver), apparel (worn by "of") or weapon (held by "of").
     /// </summary>
     [DebugAction(Category, "Live: name", allowedGameStates = AllowedGameStates.PlayingOnMap)]
     public static void NameRequest()
     {
         var request = Request();
         NameExisting(Str(request, "name"), Str(request, "pick"), Str(request, "of"));
+    }
+
+    // Runs inside the synchronized naming command, so every peer hands out the same weapon.
+    private static Pawn Armed()
+    {
+        var colonists = Find.Maps.First().mapPawns.FreeColonistsSpawned.OrderBy(p => p.thingIDNumber).ToList();
+        var armed = colonists.FirstOrDefault(p => p.equipment?.Primary != null && !p.Downed);
+        if (armed != null) return armed;
+        var fighter = colonists.FirstOrDefault(p => !p.WorkTagIsDisabled(WorkTags.Violent) && !p.Downed && p.equipment != null);
+        if (fighter == null) return null;
+        fighter.equipment.AddEquipment((ThingWithComps)ThingMaker.MakeThing(DefDatabase<ThingDef>.GetNamed("Gun_Revolver")));
+        return fighter;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -203,7 +216,9 @@ public static partial class Actions
                 .FirstOrDefault(p => p.apparel?.WornApparelCount > 0),
             "fighter" => Find.Maps.First().mapPawns.FreeColonistsSpawned.OrderBy(p => p.thingIDNumber)
                 .FirstOrDefault(p => !p.WorkTagIsDisabled(WorkTags.Violent) && !p.Downed),
+            "armed" => Armed(),
             "apparel" => (NamedThing(of) as Pawn)?.apparel?.WornApparel.OrderBy(a => a.thingIDNumber).FirstOrDefault(),
+            "weapon" => (NamedThing(of) as Pawn)?.equipment?.Primary,
             _ => throw new InvalidOperationException("Unknown pick " + pick),
         };
         Require(thing != null, $"Found no {pick} to name {name}");

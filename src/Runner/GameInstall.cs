@@ -89,7 +89,8 @@ internal sealed record GameInstall(string Root, string Executable, string ModsDi
     private static string? FindExecutable(string root)
     {
         if (OperatingSystem.IsWindows())
-            return Existing(Path.Combine(root, "RimWorldWin64.exe"));
+            // The Unity builds ship RimWorldWin64.exe; the .NET builds of 1.7 ship RimWorld.exe.
+            return Existing(Path.Combine(root, "RimWorldWin64.exe")) ?? Existing(Path.Combine(root, "RimWorld.exe"));
         if (OperatingSystem.IsMacOS())
         {
             // Launch the bundle binary directly: `open` would only focus an already running instance.

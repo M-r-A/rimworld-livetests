@@ -177,6 +177,9 @@ public static partial class Actions
         JsonValueKind.Number when type == typeof(double) => value.GetDouble(),
         JsonValueKind.Number => value.GetInt32(),
         _ when typeof(Def).IsAssignableFrom(type) => GenDefDatabase.GetDef(type, value.GetString()),
+        // An enum, or a nullable one, by member name, such as "Excellent" for a QualityCategory?.
+        JsonValueKind.String when (Nullable.GetUnderlyingType(type) ?? type).IsEnum =>
+            Enum.Parse(Nullable.GetUnderlyingType(type) ?? type, value.GetString()),
         _ => value.GetString(),
     };
 

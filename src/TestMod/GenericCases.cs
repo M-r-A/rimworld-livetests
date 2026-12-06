@@ -306,7 +306,8 @@ public static partial class Actions
     }
 
     /// <summary>
-    /// Uses a designator on the cell of a named thing: "type", optional "fields" (name to a bool, number or def name).
+    /// Uses a designator on the cell of a named thing: "type", optional "fields" (name to a bool, number, def name or
+    /// enum member name).
     /// In a multiplayer game Multiplayer syncs designations, with the designator's state written by its sync worker.
     /// </summary>
     [DebugAction(Category, "Live: designate", allowedGameStates = AllowedGameStates.PlayingOnMap)]

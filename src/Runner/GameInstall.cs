@@ -58,6 +58,16 @@ internal sealed record GameInstall(string Root, string Executable, string ModsDi
     public string? WorkshopDir =>
         Path.GetFullPath(Path.Combine(Root, "..", "..", "workshop", "content", SteamAppId)) is var dir && Directory.Exists(dir) ? dir : null;
 
+    /// <summary>
+    /// The player's own engine logs. The .NET builds of 1.7 write Logs/Player.log of the player's data folder even when
+    /// a game is given -logFile and -savedatafolder, so a run keeps a copy and puts it back.
+    /// </summary>
+    public IReadOnlyList<string> PlayerLogs =>
+        OperatingSystem.IsWindows()
+            ? [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "LocalLow", "Ludeon Studios",
+                "RimWorld by Ludeon Studios", "Logs", "Player.log")]
+            : [];
+
     public static GameInstall Locate(string? explicitPath)
     {
         var root = explicitPath != null ? RootFrom(explicitPath) : FindSteamInstall()

@@ -259,14 +259,17 @@ public static partial class Actions
         var request = Request();
         var type = GenTypes.GetTypeInAnyAssembly(Str(request, "type"));
         Require(type != null, $"No type {Str(request, "type")}; is its mod loaded?");
-        // Arguments are names of things, or of defs where the parameter takes a def.
+        // Arguments are names of things, of defs where the parameter takes a def, or "true"/"false" for a bool.
         var names = request.TryGetProperty("args", out var a) ? a.EnumerateArray().Select(x => x.GetString()).ToArray() : Array.Empty<string>();
         var method = type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
             .Where(m => m.Name == Str(request, "method") && m.GetParameters().Length == names.Length)
             .OrderBy(m => m.DeclaringType == type ? 0 : 1).FirstOrDefault();
         Require(method != null, $"No {type.Name}.{Str(request, "method")} taking {names.Length} arguments");
         var args = method.GetParameters().Select((p, i) => typeof(Def).IsAssignableFrom(p.ParameterType)
-            ? GenDefDatabase.GetDef(p.ParameterType, names[i]) : (object)NamedThing(names[i])).ToArray();
+            ? GenDefDatabase.GetDef(p.ParameterType, names[i])
+            // A flag, such as whether the thing is in the inventory.
+            : p.ParameterType == typeof(bool) ? bool.Parse(names[i])
+            : (object)NamedThing(names[i])).ToArray();
         if (Str(request, "select") is { } selected)
         {
             Find.Selector.ClearSelection();

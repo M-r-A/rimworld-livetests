@@ -14,4 +14,8 @@
     <!-- With the multiplayer module, so its acceptance checks are tested too. -->
     <ProjectReference Include="../Runner/Runner.csproj" AdditionalProperties="LiveTestsModules=multiplayer" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The test mod builds against reference assemblies, which cannot run here; this file uses no RimWorld type. -->
+    <Compile Include="../TestMod/EnumValues.cs" Link="TestMod/EnumValues.cs" />
+  </ItemGroup>
 </Project>

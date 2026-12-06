@@ -1,0 +1,93 @@
+namespace LiveTests.Runner;
+
+internal sealed class Options
+{
+    public static string Usage => UsageText.Replace("{exe}", Program.Name).Replace("{name}", Manifest.Embedded.Name)
+        + "\nSuites (the first is the default):\n" + string.Join("\n", Suites.All.Select(s =>
+            $"  {s.Name,-28} {s.Description}{(s.Mods.Length == 0 ? "" : "; needs " + string.Join(", ", s.Mods.Select(m => m.Name)))}")) + "\n";
+
+    private const string UsageText = """
+        Runs the {name} live tests against your RimWorld 1.7 install.
+
+        Usage:
+          {exe} [options]
+                                 run the tests
+          {exe} cleanup
+                                 undo what an interrupted run left behind
+
+        Options:
+          --suite <name>         which cases to run (see below)
+          --game <path>          RimWorld folder (default: found through Steam)
+          --dlc <list>           all (default), none, or e.g. Royalty,Ideology
+          --mod <dir>            a mod folder to load; repeat in load order. It replaces the copy of the same mod that
+                                 this program carries, downloads or finds in the Mods and Workshop folders, and a mod
+                                 the suite does not need is loaded after the suite's mods
+          --test-mod <dir>       test mod folder (default: the one built into this program)
+          --work-dir <dir>       where downloads, state and results go (default: a per-user folder)
+          --keep-open            leave the games running afterwards; run `{exe} cleanup` when done
+          --no-open              do not open the results folder at the end
+          --verbose              show stack traces for unexpected errors
+
+        Build commands:
+          {exe} bundle --out <zip> --test-mod <dir> --mod <dir>...
+                                 write the mods a published runner embeds; --mod gives this repository's own mods
+          {exe} fetch <package ID> [--mod <dir>]...
+                                 print the folder of a mod from the manifest, downloading it if pinned
+        """;
+
+    public string Command { get; private set; } = "run";
+    public string? Game { get; private set; }
+    public string Dlc { get; private set; } = "all";
+    public string? Suite { get; private set; }
+    public string? TestMod { get; private set; }
+    public List<string> Mods { get; } = [];
+    public string? WorkDir { get; private set; }
+    public string? Out { get; private set; }
+    public string? PackageId { get; private set; }
+    public bool KeepOpen { get; private set; }
+    public bool NoOpen { get; private set; }
+    public bool Verbose { get; private set; }
+    public bool Help { get; private set; }
+
+    public static Options Parse(string[] args)
+    {
+        var o = new Options();
+        for (var i = 0; i < args.Length; i++)
+        {
+            string Value() => i + 1 < args.Length ? args[++i] : throw new SetupException($"{args[i]} needs a value");
+            switch (args[i])
+            {
+                case "run" or "cleanup" or "bundle" or "fetch" when i == 0: o.Command = args[i]; break;
+                case "--game": o.Game = Value(); break;
+                case "--dlc": o.Dlc = Value(); break;
+                case "--suite": o.Suite = Suites.Get(Value().ToLowerInvariant()).Name; break;
+                case "--test-mod": o.TestMod = Value(); break;
+                case "--mod": o.Mods.Add(Value()); break;
+                case "--work-dir": o.WorkDir = Value(); break;
+                case "--out": o.Out = Value(); break;
+                case "--keep-open": o.KeepOpen = true; break;
+                case "--no-open": o.NoOpen = true; break;
+                case "--verbose": o.Verbose = true; break;
+                case "-h" or "--help": o.Help = true; break;
+                case var id when o.Command == "fetch" && o.PackageId == null && !id.StartsWith('-'): o.PackageId = id; break;
+                default: throw new SetupException("Unknown argument: " + args[i]);
+            }
+        }
+        if (o.Command == "bundle" && (o.Out == null || o.TestMod == null))
+            throw new SetupException("bundle needs --out and --test-mod");
+        if (o.Command == "fetch" && o.PackageId == null)
+            throw new SetupException("fetch needs a package ID");
+        return o;
+    }
+
+    /// <summary>The DLC to enable, by folder name under Data/ (Royalty, Ideology, ...).</summary>
+    public IReadOnlyList<ModFolder> SelectDlc(IReadOnlyList<ModFolder> installed)
+    {
+        if (Dlc.Equals("all", StringComparison.OrdinalIgnoreCase)) return installed;
+        if (Dlc.Equals("none", StringComparison.OrdinalIgnoreCase)) return [];
+        var wanted = Dlc.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return wanted.Select(name => installed.FirstOrDefault(d => d.FolderName.Equals(name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new SetupException($"DLC {name} is not installed. Installed: {string.Join(", ", installed.Select(d => d.FolderName))}"))
+            .ToList();
+    }
+}

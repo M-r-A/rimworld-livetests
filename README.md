@@ -1,0 +1,130 @@
+# RimWorld live tests
+
+A harness that tests RimWorld mods in the real game. The runner starts one or more muted RimWorld 1.7 games with
+throwaway profiles, drives them through [RIMAPI](https://github.com/IlyaChichkov/RIMAPI) and the debug actions of a
+test mod, and writes a report a tester can attach to an issue. A case passes only on fresh log events and on the
+state the games report, never because an action was accepted. Any ERROR or FATAL line in a game's log fails the run,
+unless it matches a known issue.
+
+A repository that uses the harness keeps only its own cases (its *case pack*) and a small wrapper that pins the
+harness, the way a Gradle project keeps `gradlew` and `gradle-wrapper.properties`. The harness is fetched once per
+pinned commit and built together with the case pack into one runner. Testers download that runner as a single
+self-contained file per OS, with the mods under test inside.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `src/Runner` | The runner: finds the game, stages mods, starts the games, runs a suite, writes the report |
+| `src/TestMod` | The test mod's generic actions: snapshot, time control, spawn, name, press, invoke, designate, inspect, GUI changes |
+| `modules/multiplayer` | Two games running [Multiplayer](https://github.com/rwmt/Multiplayer): hosting, joining, session state, save/reload and rejoin through join points |
+| `build/LiveTests.proj` | Builds a repo's runner and test mod, and its downloads (`Bundle`) |
+| `wrapper/livetests-wrapper.targets` | The wrapper a repo checks in |
+| `pins.json` | The mods every run loads: Harmony, RIMAPI, RIMAPI Debug Actions |
+
+A module adds what a family of suites needs, to both the runner and the test mod. A suite without modules runs one
+game (`SuiteDefinition.SingleGame`), which is enough for a single-player mod.
+
+## Using it from a repository
+
+Copy `wrapper/livetests-wrapper.targets` into a folder of your repo, and add next to it:
+
+- `livetests.proj`, the pin:
+
+  ```xml
+  <Project>
+    <PropertyGroup>
+      <LiveTestsHarnessRepository>https://github.com/RimWorld-mods-patches/rimworld-livetests.git</LiveTestsHarnessRepository>
+      <LiveTestsHarnessVersion>0.1.0</LiveTestsHarnessVersion>
+      <LiveTestsHarnessCommit><!-- full commit hash --></LiveTestsHarnessCommit>
+      <LiveTestsModules>multiplayer</LiveTestsModules>         <!-- or empty -->
+      <LiveTestsExecutable>my-mod-livetests</LiveTestsExecutable>
+      <LiveTestsDownloadName>MyMod-livetests</LiveTestsDownloadName>
+      <LiveTestsArtifacts>$(MSBuildThisFileDirectory)../artifacts/livetests</LiveTestsArtifacts>
+    </PropertyGroup>
+    <Import Project="livetests-wrapper.targets" />
+  </Project>
+  ```
+
+- `livetests.json`, the dependency manifest: the repo's name, where testers report, and its mods. `"source": "self"`
+  is a mod this repo builds; the bundle embeds it. Any other mod is pinned to a download and its SHA-256: `"embed":
+  true` puts it into the bundle, otherwise the runner downloads it on first run. A repo may re-pin a mod of
+  `pins.json`.
+
+  ```json
+  {
+    "name": "My Mod",
+    "issues": "owner/my-mod",
+    "mods": [
+      { "packageId": "me.mymod", "name": "My Mod", "source": "self" },
+      { "packageId": "other.library", "name": "Library", "version": "1.2", "embed": true,
+        "url": "https://github.com/other/library/releases/download/v1.2/Library.zip", "sha256": "…" }
+    ]
+  }
+  ```
+
+- `Runner/*.cs`: the suites, registered in `Suites.RegisterCasePack`; the first is the default.
+
+  ```csharp
+  namespace LiveTests.Runner;
+
+  internal static partial class Suites
+  {
+      static partial void RegisterCasePack(List<SuiteDefinition> suites) => suites.Add(MySuite.Definition);
+  }
+  ```
+
+- `TestMod/*.cs` (optional): more actions on the test mod's `Actions` class. Register them in
+  `static partial void RegisterCasePack()` and add snapshot fields through `SnapshotFields`.
+- `known-issues.json` and `THIRD-PARTY-NOTICES.txt` (optional): log errors to report as known instead of failing the
+  run, and notices for the mods your bundle embeds.
+
+A mod a suite needs that the manifest does not pin is taken from the tester's Mods or Workshop folder, or from
+`--mod`. The report lists what was loaded, with versions.
+
+### Building
+
+```sh
+# the downloads testers run, with your packaged mod inside
+dotnet msbuild <folder>/livetests.proj -t:Bundle -p:LiveTestsSelfMods=<packaged mod folder> \
+  -p:LiveTestsStamp=<version> -p:LiveTestsOutput=<folder>
+
+# a framework-dependent runner and the test mod, to run against what you just built
+dotnet msbuild <folder>/livetests.proj -t:Build
+dotnet <artifacts>/runner/<executable>.dll --mod <your mod> --test-mod <artifacts>/testmod
+```
+
+The first build fetches the pinned harness into `~/.cache/rimworld-livetests/harness/<commit>`
+(`%LOCALAPPDATA%\rimworld-livetests\harness` on Windows), which needs `git`. To work on the harness and a case pack
+together, set `LiveTestsHarnessSource` to a harness checkout, as a property or an environment variable.
+
+To update, change `LiveTestsHarnessCommit` and `LiveTestsHarnessVersion`, and copy the wrapper again if it changed.
+
+## The runner
+
+```
+<executable> [--suite <name>] [--game <path>] [--dlc all|none|Royalty,...] [--mod <dir>]... [--keep-open]
+<executable> cleanup
+```
+
+It finds RimWorld through Steam, or `--game`. Every change outside its work folder is journaled before it is made,
+and undone at the end of the run, on Ctrl+C or a closed window, on the next start, or by `cleanup`:
+
+- the game processes;
+- `zz-livetest-*` links in the Mods folder;
+- local mods with the same package ID as one it loads, which it moves aside for the run.
+
+Results, profiles and downloads go to a per-user folder (`~/Library/Application Support/rimworld-livetests`,
+`%LOCALAPPDATA%\rimworld-livetests`, `~/.local/share/rimworld-livetests`), shared by every runner built on this
+harness, whose lock keeps two runs from changing the same Mods folder at once.
+
+Exit codes: 0 pass, 1 failure, 2 setup problem, 3 interrupted, 4 blocked (a case could not run on this machine, such
+as a GUI case with its game window covered).
+
+## Developing
+
+```sh
+dotnet test src/Runner.Tests
+```
+
+RIMAPI is GPL-3.0, so it is never embedded: the runner downloads the pinned release on first run.

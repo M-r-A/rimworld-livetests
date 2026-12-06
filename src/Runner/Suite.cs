@@ -1,0 +1,124 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+
+namespace LiveTests.Runner;
+
+internal sealed class CaseResult(string id, string name)
+{
+    public string Id { get; } = id;
+    public string Name { get; } = name;
+    public string Status { get; set; } = "NOT RUN";
+    public string? Detail { get; set; }
+    public double Seconds { get; set; }
+    public JsonNode? Evidence { get; set; }
+}
+
+/// <param name="Source">Where a tester gets it, shown when it is missing.</param>
+internal sealed record ModRequirement(string PackageId, string Name, string Source);
+
+/// <summary>One game of a run.</summary>
+/// <param name="StartInGame">Starts in a quicktest colony; otherwise the game waits in the main menu.</param>
+internal sealed record PeerSpec(string Role, string Username, bool StartInGame);
+
+/// <summary>A named suite: the mods it loads after the DLC, in load order, and the games it starts.</summary>
+internal sealed record SuiteDefinition(string Name, string Description, ModRequirement[] Mods, PeerSpec[] Peers,
+    Func<IReadOnlyList<Peer>, CancellationToken, SuiteBase> Create)
+{
+    public static readonly PeerSpec[] SingleGame = [new("game", "LiveTest", true)];
+
+    /// <summary>Checks this machine before anything is changed, such as a port the suite needs.</summary>
+    public Action Preflight { get; init; } = () => { };
+
+    /// <summary>Text that marks a log line as an error even below ERROR level.</summary>
+    public string[] ErrorMarkers { get; init; } = [];
+}
+
+/// <summary>
+/// A list of cases, run in order. A failure stops the batch; later cases stay NOT RUN. Invocation success alone never
+/// passes a case: fresh log events and the state the games report do.
+/// </summary>
+internal abstract class SuiteBase(IReadOnlyList<Peer> peers, CancellationToken ct)
+{
+    protected readonly CancellationToken ct = ct;
+
+    protected IReadOnlyList<Peer> Peers { get; } = peers;
+
+    public abstract List<CaseResult> Cases { get; }
+
+    public abstract Task RunAsync();
+
+    protected CaseResult Case(string id) => Cases.First(c => c.Id == id);
+
+    protected async Task Step(string id, Func<Task<JsonNode>> work, params Dlc[] needs)
+    {
+        var result = Case(id);
+        Console.Write($"{id} {result.Name} ... ");
+        if (await Blocked(result, needs))
+        {
+            Console.WriteLine("BLOCKED");
+            return;
+        }
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            result.Evidence = await work();
+            result.Status = "PASS";
+        }
+        catch (CaseBlocked e)
+        {
+            result.Status = "BLOCKED";
+            result.Detail = e.Message;
+            throw new CaseBlocked($"{id} blocked: {e.Message}");
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            result.Status = "FAIL";
+            result.Detail = e.Message;
+            throw new CaseFailure($"{id} failed: {e.Message}");
+        }
+        finally
+        {
+            result.Seconds = Math.Round(watch.Elapsed.TotalSeconds, 1);
+            Console.WriteLine($"{(result.Status == "NOT RUN" ? "INTERRUPTED" : result.Status)} {result.Seconds}s");
+        }
+    }
+
+    /// <summary>Marks the case BLOCKED, without running it, when a DLC it needs is not active in every game.</summary>
+    protected async Task<bool> Blocked(CaseResult result, Dlc[] needs)
+    {
+        if (needs.Length == 0) return false;
+        IEnumerable<Dlc>? active = null;
+        foreach (var peer in Peers)
+        {
+            var dlc = DlcGate.Active(await peer.SnapshotAsync(ct));
+            active = active == null ? dlc.ToList() : active.Intersect(dlc).ToList();
+        }
+        var missing = needs.Except(active ?? []).ToList();
+        if (missing.Count == 0) return false;
+        result.Status = "BLOCKED";
+        result.Detail = DlcGate.Detail(missing);
+        return true;
+    }
+
+    protected async Task Until(Func<Task<bool>> probe, int timeoutSeconds, string failure)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
+        while (!await probe())
+        {
+            if (DateTime.UtcNow >= deadline) throw new TimeoutException(failure);
+            await Task.Delay(500, ct);
+        }
+    }
+
+    /// <summary>Runs the work on every game in turn.</summary>
+    protected async Task<JsonObject[]> Each(Func<Peer, Task<JsonObject>> work)
+    {
+        var results = new List<JsonObject>();
+        foreach (var peer in Peers) results.Add(await work(peer));
+        return results.ToArray();
+    }
+
+    protected static int I(JsonObject value, string key) => (int)value[key]!;
+
+    protected static JsonArray Arr(IEnumerable<JsonObject> values) => new(values.Select(v => (JsonNode)v.DeepClone()).ToArray());
+}

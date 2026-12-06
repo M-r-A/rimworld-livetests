@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The test mod. It compiles the harness's generic actions, the modules named in LiveTestsModules (such as
+    multiplayer) and the case pack's TestMod/ folder (LiveTestsCasePack) into one assembly, and stages the mod folder in
+    TestModOutput.
+  -->
+  <PropertyGroup>
+    <AssemblyName>LiveTests</AssemblyName>
+    <RootNamespace>LiveTests</RootNamespace>
+    <TestModOutput Condition="'$(TestModOutput)' == ''">$(MSBuildThisFileDirectory)../../artifacts/testmod</TestModOutput>
+    <!-- Module names, separated by , or ; -->
+    <ModuleList>,$(LiveTestsModules.Replace(';', ',')),</ModuleList>
+    <UsesMultiplayer>$(ModuleList.Contains(',multiplayer,'))</UsesMultiplayer>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../modules/multiplayer/TestMod/**/*.cs" Condition="$(UsesMultiplayer)" />
+    <Compile Include="$(LiveTestsCasePack)/TestMod/**/*.cs" Condition="'$(LiveTestsCasePack)' != ''" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Krafs.Rimworld.Ref" Version="$(RimWorldRefVersion)" ExcludeAssets="runtime" />
+    <PackageReference Include="Lib.Harmony" Version="$(HarmonyVersion)" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <!-- The multiplayer module reflects into Multiplayer's internals, so it builds against the Multiplayer under test. -->
+  <ItemGroup Condition="$(UsesMultiplayer)">
+    <PackageReference Include="RimWorld.MultiplayerAPI" Version="0.6.0" ExcludeAssets="runtime" />
+    <Reference Include="Multiplayer" HintPath="$(MultiplayerAssemblies)/Multiplayer.dll" Private="false" />
+    <Reference Include="MultiplayerCommon" HintPath="$(MultiplayerAssemblies)/MultiplayerCommon.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireMultiplayerAssemblies" BeforeTargets="ResolveAssemblyReferences" Condition="$(UsesMultiplayer)">
+    <Error Condition="!Exists('$(MultiplayerAssemblies)/Multiplayer.dll')"
+           Text="The multiplayer module needs MultiplayerAssemblies, the folder with Multiplayer.dll (got '$(MultiplayerAssemblies)')." />
+  </Target>
+  <Target Name="StageTestMod" AfterTargets="Build">
+    <RemoveDir Directories="$(TestModOutput)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(TestModOutput)/1.7/Assemblies" />
+    <Copy SourceFiles="Mod/About/About.xml" DestinationFolder="$(TestModOutput)/About" />
+    <Copy SourceFiles="Mod/LoadFolders.xml" DestinationFolder="$(TestModOutput)" />
+  </Target>
+</Project>

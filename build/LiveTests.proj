@@ -1,0 +1,105 @@
+<Project>
+  <!--
+    Builds a repo's live tests from its case pack. The repo's wrapper (wrapper/livetests-wrapper.targets) fetches this
+    harness at the pinned commit and calls these targets; run them directly only with the same properties.
+
+    Inputs:
+      LiveTestsCasePack      the repo's case pack folder: Runner/ and TestMod/ sources, known-issues.json, notices
+      LiveTestsManifest      the repo's livetests.json
+      LiveTestsModules       modules to compile in, such as multiplayer, separated by ,
+      LiveTestsExecutable    the runner's name, such as multiplayer-livetests
+      LiveTestsArtifacts     where builds and the bundle go
+      LiveTestsSelfMods      the packaged folders of the repo's own mods, separated by , (required by Bundle)
+      LiveTestsStamp         for Bundle: version stamp in the download names
+      LiveTestsOutput        for Bundle: where the downloads go
+      LiveTestsDownloadName  for Bundle: download name prefix, such as Multiplayer-livetests
+      MultiplayerAssemblies  with the multiplayer module: the folder with Multiplayer.dll. Default: 1.7/AssembliesCustom
+                             of rwmt.multiplayer from LiveTestsSelfMods, or of its pinned download
+  -->
+  <PropertyGroup>
+    <HarnessRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..'))</HarnessRoot>
+    <Dotnet Condition="'$(DOTNET_HOST_PATH)' != ''">"$(DOTNET_HOST_PATH)"</Dotnet>
+    <Dotnet Condition="'$(DOTNET_HOST_PATH)' == ''">dotnet</Dotnet>
+    <!-- Global properties cannot be redefined, hence a new name. -->
+    <Artifacts>$([MSBuild]::NormalizeDirectory('$(LiveTestsArtifacts)'))</Artifacts>
+    <RunnerDir>$(Artifacts)runner</RunnerDir>
+    <TestModDir>$(Artifacts)testmod</TestModDir>
+    <BundleZip>$(Artifacts)bundle.zip</BundleZip>
+    <WorkDir>$(Artifacts)work</WorkDir>
+    <ModuleList>,$(LiveTestsModules.Replace(';', ',')),</ModuleList>
+    <UsesMultiplayer>$(ModuleList.Contains(',multiplayer,'))</UsesMultiplayer>
+    <!-- Builds go under the repo's artifacts, so two repos sharing a harness checkout never share obj/. -->
+    <CommonArgs>--configuration Release --artifacts-path "$(Artifacts)build" -p:LiveTestsCasePack="$(LiveTestsCasePack)" -p:LiveTestsModules="$(LiveTestsModules)"</CommonArgs>
+    <RunnerArgs>$(CommonArgs) -p:LiveTestsManifest="$(LiveTestsManifest)" -p:LiveTestsExecutable="$(LiveTestsExecutable)"</RunnerArgs>
+    <SelfModArgs>@(SelfMod->'--mod "%(FullPath)"', ' ')</SelfModArgs>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <SelfMod Include="$(LiveTestsSelfMods.Replace(',', ';'))" />
+  </ItemGroup>
+
+  <Target Name="CheckInputs">
+    <Error Condition="'$(LiveTestsCasePack)' == '' or '$(LiveTestsManifest)' == '' or '$(LiveTestsExecutable)' == '' or '$(LiveTestsArtifacts)' == ''"
+           Text="LiveTestsCasePack, LiveTestsManifest, LiveTestsExecutable and LiveTestsArtifacts are required." />
+  </Target>
+
+  <!-- A framework-dependent runner, for development runs and for the build commands below. -->
+  <Target Name="BuildRunner" DependsOnTargets="CheckInputs">
+    <Exec Command="$(Dotnet) build src/Runner/Runner.csproj $(RunnerArgs) -o &quot;$(RunnerDir)&quot;" WorkingDirectory="$(HarnessRoot)" />
+  </Target>
+
+  <Target Name="ResolveMultiplayer" DependsOnTargets="BuildRunner" Condition="$(UsesMultiplayer) and '$(MultiplayerAssemblies)' == ''">
+    <MakeDir Directories="$(WorkDir)" />
+    <!-- fetch prints only the folder on stdout. -->
+    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; fetch rwmt.multiplayer $(SelfModArgs) --work-dir &quot;$(WorkDir)&quot; &gt; &quot;$(WorkDir)/multiplayer-folder.txt&quot;" />
+    <ReadLinesFromFile File="$(WorkDir)/multiplayer-folder.txt">
+      <Output TaskParameter="Lines" PropertyName="MultiplayerDir" />
+    </ReadLinesFromFile>
+    <PropertyGroup>
+      <MultiplayerAssemblies>$(MultiplayerDir)/1.7/AssembliesCustom</MultiplayerAssemblies>
+    </PropertyGroup>
+    <Message Importance="high" Text="Test mod builds against $(MultiplayerAssemblies)" />
+  </Target>
+
+  <Target Name="BuildTestMod" DependsOnTargets="CheckInputs;ResolveMultiplayer">
+    <Exec Command="$(Dotnet) build src/TestMod/TestMod.csproj $(CommonArgs) -p:MultiplayerAssemblies=&quot;$(MultiplayerAssemblies)&quot; -p:TestModOutput=&quot;$(TestModDir)&quot;"
+          WorkingDirectory="$(HarnessRoot)" />
+  </Target>
+
+  <!-- The runner and the test mod, for a run against mods you built: see the harness README. -->
+  <Target Name="Build" DependsOnTargets="BuildRunner;BuildTestMod">
+    <Message Importance="high" Text="Runner: $(RunnerDir)/$(LiveTestsExecutable).dll; test mod: $(TestModDir)" />
+  </Target>
+
+  <!--
+    The downloads testers run: one self-contained runner per OS, with the repo's own mods, the test mod and the pinned
+    mods marked embed inside. Windows gets the bare .exe. A browser download of a bare macOS binary loses its executable
+    bit, so macOS gets a zip holding only the binary; extracting it keeps the bit. The .NET SDK ad-hoc signs macOS
+    executables, so all three can be published from Linux.
+  -->
+  <Target Name="Bundle" DependsOnTargets="Build">
+    <Error Condition="'$(LiveTestsSelfMods)' == '' or '$(LiveTestsStamp)' == '' or '$(LiveTestsOutput)' == '' or '$(LiveTestsDownloadName)' == ''"
+           Text="Bundle needs LiveTestsSelfMods, LiveTestsStamp, LiveTestsOutput and LiveTestsDownloadName." />
+    <Exec Command="$(Dotnet) &quot;$(RunnerDir)/$(LiveTestsExecutable).dll&quot; bundle --out &quot;$(BundleZip)&quot; --test-mod &quot;$(TestModDir)&quot; $(SelfModArgs) --work-dir &quot;$(WorkDir)&quot;" />
+    <ItemGroup>
+      <Rid Include="win-x64;osx-arm64;osx-x64" />
+    </ItemGroup>
+    <Exec Command="$(Dotnet) publish src/Runner/Runner.csproj $(RunnerArgs) --runtime %(Rid.Identity) --self-contained -p:PublishSingleFile=true -p:PublishTrimmed=true -p:DebugType=none -p:LiveTestsBundle=&quot;$(BundleZip)&quot; -p:InformationalVersion=$(LiveTestsStamp) -o &quot;$(Artifacts)publish/%(Rid.Identity)&quot;"
+          WorkingDirectory="$(HarnessRoot)" />
+    <PropertyGroup>
+      <Out>$([MSBuild]::NormalizeDirectory('$(LiveTestsOutput)'))</Out>
+      <Base>$(LiveTestsDownloadName)-$(LiveTestsStamp)</Base>
+      <Publish>$(Artifacts)publish/</Publish>
+    </PropertyGroup>
+    <MakeDir Directories="$(Out)" />
+    <Copy SourceFiles="$(Publish)win-x64/$(LiveTestsExecutable).exe" DestinationFiles="$(Out)$(Base)-windows.exe" />
+    <RemoveDir Directories="$(Publish)zip" />
+    <Copy SourceFiles="$(Publish)osx-arm64/$(LiveTestsExecutable)" DestinationFolder="$(Publish)zip/osx-arm64" />
+    <Copy SourceFiles="$(Publish)osx-x64/$(LiveTestsExecutable)" DestinationFolder="$(Publish)zip/osx-x64" />
+    <Delete Files="$(Out)$(Base)-macos-apple-silicon.zip;$(Out)$(Base)-macos-intel.zip" />
+    <!-- ZipDirectory keeps Unix permissions, so the macOS binaries stay executable. -->
+    <ZipDirectory SourceDirectory="$(Publish)zip/osx-arm64" DestinationFile="$(Out)$(Base)-macos-apple-silicon.zip" />
+    <ZipDirectory SourceDirectory="$(Publish)zip/osx-x64" DestinationFile="$(Out)$(Base)-macos-intel.zip" />
+    <Message Importance="high" Text="Downloads in $(Out)" />
+  </Target>
+</Project>

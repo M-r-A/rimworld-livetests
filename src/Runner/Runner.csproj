@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The runner. It compiles the harness, the modules named in LiveTestsModules (such as multiplayer) and the case pack's
+    Runner/ folder (LiveTestsCasePack) into one executable named LiveTestsExecutable, and embeds the repo's manifest
+    (LiveTestsManifest), its known issues and notices, and for a published runner the bundle of mods (LiveTestsBundle).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName Condition="'$(LiveTestsExecutable)' != ''">$(LiveTestsExecutable)</AssemblyName>
+    <AssemblyName Condition="'$(LiveTestsExecutable)' == ''">rimworld-livetests</AssemblyName>
+    <RootNamespace>LiveTests.Runner</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Published trimmed for community download size; keep the analyzers on in every build. -->
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- Module names, separated by , or ; -->
+    <ModuleList>,$(LiveTestsModules.Replace(';', ',')),</ModuleList>
+    <UsesMultiplayer>$(ModuleList.Contains(',multiplayer,'))</UsesMultiplayer>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../modules/multiplayer/Runner/**/*.cs" Condition="$(UsesMultiplayer)" />
+    <Compile Include="$(LiveTestsCasePack)/Runner/**/*.cs" Condition="'$(LiveTestsCasePack)' != ''" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Runner.Tests" />
+    <EmbeddedResource Include="../../pins.json" LogicalName="pins.json" />
+    <EmbeddedResource Include="../../known-issues.json" LogicalName="known-issues.json" />
+    <EmbeddedResource Include="../../THIRD-PARTY-NOTICES.txt" LogicalName="THIRD-PARTY-NOTICES.txt" />
+    <EmbeddedResource Include="$(LiveTestsManifest)" LogicalName="livetests.json" Condition="'$(LiveTestsManifest)' != ''" />
+    <EmbeddedResource Include="$(LiveTestsCasePack)/known-issues.json" LogicalName="casepack-known-issues.json"
+                      Condition="'$(LiveTestsCasePack)' != '' and Exists('$(LiveTestsCasePack)/known-issues.json')" />
+    <EmbeddedResource Include="$(LiveTestsCasePack)/THIRD-PARTY-NOTICES.txt" LogicalName="casepack-THIRD-PARTY-NOTICES.txt"
+                      Condition="'$(LiveTestsCasePack)' != '' and Exists('$(LiveTestsCasePack)/THIRD-PARTY-NOTICES.txt')" />
+    <EmbeddedResource Include="$(LiveTestsBundle)" LogicalName="bundle.zip" Condition="'$(LiveTestsBundle)' != ''" />
+  </ItemGroup>
+</Project>

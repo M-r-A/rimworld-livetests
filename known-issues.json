@@ -1,0 +1,7 @@
+[
+  {
+    "id": "startup-scroll-before-prefs",
+    "pattern": "Root level exception in OnGUI\\(\\): System\\.NullReferenceException.* \\| at Verse\\.Prefs\\.get_UIScale\\(\\)",
+    "description": "RimWorld 1.7 handles a mouse-wheel event over a window that is still starting, before its preferences load; scrolling over a starting game window causes it, not the tested mods"
+  }
+]
